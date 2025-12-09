@@ -7,11 +7,13 @@ import shutil
 
 dotenv.load_dotenv()
 
-path = "/Users/jackbailey/Downloads/mydata~1765282839590/html/memories_history.html"
+html_path = "/home/jack/Downloads/mydata~1765282839590/html/memories_history.html"
 outputDir = "./output"
+downloadDir = "./downloads"
 os.makedirs(outputDir, exist_ok=True)
+os.makedirs(downloadDir, exist_ok=True)
 
-with open(path, 'r') as file:
+with open(html_path, 'r') as file:
     content = file.read()
 
 soup = BeautifulSoup(content, 'html.parser')
@@ -46,11 +48,14 @@ def get_xmp_content(date, location):
 
     return xmp_content
 
+files = []
+
+print("Downloading media files...")
+
 with tqdm.trange(len(tableRows)) as progress_bar:
     for index in progress_bar:
         row = tableRows[index]
         if index == 0:
-            progress_bar.set_description("Skipping header row")
             continue
         
         columns = row.find_all('td')
@@ -68,92 +73,92 @@ with tqdm.trange(len(tableRows)) as progress_bar:
         filename = os.path.basename(downloadURL.path)
         basename = os.path.splitext(filename)[0]
 
-        file_exists = os.path.exists(os.path.join(outputDir, filename))
-        xmp_filename = f"{basename}.xmp" if not filename.endswith(".zip") else f"{basename}-combined.xmp"
-        xmp_exists = os.path.exists(os.path.join(outputDir, f"{basename}.xmp"))
-
+        fileType = "zip" if filename.endswith(".zip") else "file"
         file_exists = False
-        xmp_exists = False
+        dir_exists = False
 
-        if not file_exists:
+        file_path = os.path.join(downloadDir, filename)
+        dir_path = os.path.join(downloadDir, basename)
+    
+        if fileType == "zip":
+            dir_exists = os.path.exists(dir_path)
+        else:
+            file_exists = os.path.exists(file_path)
+
+        if not file_exists and not dir_exists:
             response = requests.get(downloadLink)
             if response.status_code == 200:
-                with open(os.path.join(outputDir, filename), 'wb') as media_file:
+                with open(file_path, 'wb') as media_file:
                     media_file.write(response.content)
+                
+                if filename.endswith(".zip"):
+                    with zipfile.ZipFile(file_path, 'r') as zip_ref:
+                        zip_ref.extractall(dir_path)
+                        # Remove the original zip after extraction
+                        os.remove(file_path)
+
+        xmp_filename = f"{basename}.xmp" if not filename.endswith(".zip") else f"{basename}-combined.xmp"
+        xmp_path = os.path.join(outputDir, xmp_filename)
+
+        xmp_content = get_xmp_content(date, location)
+        with open(xmp_path, 'w') as xmp_file:
+            xmp_file.write(xmp_content)
         
-        if not xmp_exists:
-            xmp_content = get_xmp_content(date, location)
+        if fileType == "zip":
+            input_overlay_path = os.path.join(dir_path, f"{basename}-overlay.png")
 
-            with open(os.path.join(outputDir, xmp_filename), 'w') as xmp_file:
-                xmp_file.write(xmp_content)
-        
-        if filename.endswith(".zip"):
-            with zipfile.ZipFile(os.path.join(outputDir, filename), 'r') as zip_ref:
-                zip_ref.extractall(os.path.join(outputDir, basename))
-                progress_bar.set_description(f"Extracted zip file: {filename}")
-                os.remove(os.path.join(outputDir, filename))
-                overlay_image_path = os.path.join(outputDir, basename, f"{basename}-overlay.png")
-                if mediaType.lower() == "image":
-                    # Add {basename}-overlay.png ontop of {basename}-main.jpg
-                    main_image_path = os.path.join(outputDir, basename, f"{basename}-main.jpg")
-                    output_image_path = os.path.join(outputDir, f"{basename}-combined.jpg")
-                    if os.path.exists(main_image_path) and os.path.exists(overlay_image_path):
-                        main_image = Image.open(main_image_path).convert("RGBA")
-                        overlay_image = Image.open(overlay_image_path).convert("RGBA")
+            if mediaType.lower() == "image":
+                input_image_path = os.path.join(dir_path, f"{basename}-main.jpg")
+                output_image_path = os.path.join(outputDir, f"{basename}-combined.jpg")
+                if os.path.exists(input_image_path) and os.path.exists(input_overlay_path):
+                    main_image = Image.open(input_image_path).convert("RGBA")
+                    overlay_image = Image.open(input_overlay_path).convert("RGBA")
 
-                        # Resize overlay to match main image dimensions
-                        if main_image.size != overlay_image.size:
-                            overlay_image = overlay_image.resize(main_image.size, Image.LANCZOS)
+                    # Resize overlay to match main image dimensions
+                    if main_image.size != overlay_image.size:
+                        overlay_image = overlay_image.resize(main_image.size, Image.LANCZOS)
 
-                        combined = Image.alpha_composite(main_image, overlay_image)
-                        combined = combined.convert("RGB")  # Remove alpha for saving in jpg format
-                        combined.save(output_image_path)
+                    combined = Image.alpha_composite(main_image, overlay_image)
+                    combined = combined.convert("RGB")  # Remove alpha for saving in jpg format
+                    combined.save(output_image_path)
 
-                        os.remove(overlay_image_path)
-                        progress_bar.set_description(f"Applied overlay to main image for: {basename}")
-                    os.remove(main_image_path)
-                    os.rmdir(os.path.join(outputDir, basename))
-                elif mediaType.lower() == "video":
-                    # Overlay png ontop of mp4 video with ffmpeg
-                    video_main_path = os.path.join(outputDir, basename, f"{basename}-main.mp4")
-                    video_output_path = os.path.join(outputDir, f"{basename}-combined.mp4")
-                    # Adapted from https://github.com/ToTheMax/Snapchat-All-Memories-Downloader/pull/108
-                    if os.path.exists(video_main_path) and os.path.exists(overlay_image_path):
-                        try:
-                            subprocess.run(
-                                [
-                                    "ffmpeg", "-y",
-                                    "-i", str(video_main_path),
-                                    "-i", str(overlay_image_path),
-                                    "-filter_complex",
-                                    (
-                                        "[1][0]scale2ref=w=iw:h=ih[overlay][base];"
-                                        "[base][overlay]overlay=(W-w)/2:(H-h)/2"
-                                    ),
-                                    "-codec:a", "copy",
-                                    str(video_output_path),
-                                ],
-                                check=True,
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                            )
-                            progress_bar.set_description(f"Applied overlay to video for: {basename}")
-                        except subprocess.CalledProcessError:
-                            # If ffmpeg fails, fall back to copying the original main video
-                            print(f"ffmpeg overlay merge failed for {basename}, saving main only.")
-                            shutil.copyfile(video_main_path, video_output_path)
-
-                        # Clean up extracted files
-                        try:
-                            os.remove(overlay_image_path)
-                        except OSError:
-                            pass
-                    # remove main and extracted folder regardless
+            elif mediaType.lower() == "video":
+                # Overlay png ontop of mp4 video with ffmpeg
+                input_video_path = os.path.join(dir_path, f"{basename}-main.mp4")
+                output_video_path = os.path.join(outputDir, f"{basename}-combined.mp4")
+                # Adapted from https://github.com/ToTheMax/Snapchat-All-Memories-Downloader/pull/108
+                if os.path.exists(input_video_path) and os.path.exists(input_overlay_path):
                     try:
-                        os.remove(video_main_path)
-                    except OSError:
-                        pass
-                    try:
-                        os.rmdir(os.path.join(outputDir, basename))
-                    except OSError:
-                        pass
+                        subprocess.run(
+                            [
+                                "ffmpeg", "-y",
+                                "-i", str(input_video_path),
+                                "-i", str(input_overlay_path),
+                                "-filter_complex",
+                                (
+                                    "[1][0]scale2ref=w=iw:h=ih[overlay][base];"
+                                    "[base][overlay]overlay=(W-w)/2:(H-h)/2"
+                                ),
+                                "-codec:a", "copy",
+                                str(output_video_path),
+                            ],
+                            check=True,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE,
+                        )
+                    except subprocess.CalledProcessError as e:
+                        # If ffmpeg fails, fall back to copying the original main video
+                        err_text = None
+                        try:
+                            err_text = e.stderr.decode(errors='ignore') if getattr(e, 'stderr', None) else None
+                        except Exception:
+                            err_text = None
+                        print(f"ffmpeg overlay merge failed for {basename}, saving main only. {err_text or ''}")
+                        shutil.copyfile(input_video_path, output_video_path)
+            shutil.rmtree(dir_path)
+
+        else:
+            # Just copy the file over if not a zip
+            output_path = os.path.join(outputDir, filename)
+            shutil.copyfile(file_path, output_path)
+            os.remove(file_path)
